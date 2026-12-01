@@ -1,0 +1,120 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 全体ランキング: rank1000 / rank3000 / rank5000（doc id = uid）
+    // 種別ランキング: rank1000c / rank3000c / rank5000c（doc id = uid_種別、cat欄あり）
+    match /{col}/{docId} {
+      function isAll() { return col in ['rank1000','rank3000','rank5000']; }
+      function isCat() { return col in ['rank1000c','rank3000c','rank5000c']; }
+      function secs()  { return col in ['rank1000','rank1000c'] ? 1 : (col in ['rank3000','rank3000c'] ? 3 : 5); }
+      function d()     { return request.resource.data; }
+      function me()    { return request.auth != null && request.auth.uid != null; }
+      function validName() { return d().name is string && d().name.size() >= 1 && d().name.size() <= 16; }
+      function validScore() {
+        return d().keys().hasAll(['name','cps','n','at','tl'])
+          && validName()
+          && d().n is int && d().n >= 1 && d().n <= 400 * secs()
+          && d().cps is number && d().cps * secs() >= d().n - 0.05 && d().cps * secs() <= d().n + 0.05
+          && d().at == request.time
+          && d().tl is string && d().tl.size() == 200
+          && (!('nk' in d()) || d().nk is string)
+          && (!('dev' in d()) || d().dev in ['touch','two','key','mouse'])
+          && (!('fg' in d()) || d().fg is int)
+          && (!('mn' in d()) || d().mn == null || d().mn is number);
+      }
+      function okAll() {
+        return isAll() && me() && docId == request.auth.uid
+          && d().keys().hasOnly(['name','nk','cps','n','at','mn','dev','fg','tl'])
+          && validScore();
+      }
+      function okCat() {
+        return isCat() && me()
+          && d().keys().hasOnly(['name','nk','cps','n','at','mn','dev','fg','tl','cat'])
+          && d().cat in ['f1','f5','f10','key','mouse']
+          && docId == request.auth.uid + '_' + d().cat
+          && validScore();
+      }
+      function ownDoc() {
+        return me() && (docId == request.auth.uid || docId.matches(request.auth.uid + '_(f1|f5|f10|key|mouse)'));
+      }
+      function nameOnly() {
+        return (isAll() || isCat()) && ownDoc()
+          && d().diff(resource.data).affectedKeys().hasOnly(['name','nk']) && validName();
+      }
+
+      allow read: if isAll() || isCat();
+      allow create: if okAll() || okCat();
+      allow update: if nameOnly()
+        || ((okAll() || okCat()) && d().cps > resource.data.cps);
+      allow delete: if false;
+    }
+
+    // ニックネームの重複防止（ドキュメントID = 正規化した名前の16進文字列）
+    match /names/{nk} {
+      function d() { return request.resource.data; }
+      function owner() { return request.auth != null && resource.data.uid == request.auth.uid; }
+      function validClaim() {
+        return request.auth != null
+          && d().keys().hasOnly(['uid','name','at'])
+          && d().uid == request.auth.uid
+          && d().name is string && d().name.size() >= 1 && d().name.size() <= 16
+          && d().at == request.time;
+      }
+      allow read: if true;
+      allow create: if validClaim();
+      allow update: if owner() && validClaim();
+      allow delete: if owner();
+    }
+
+    // 候補（ニックネーム）: doc id = 正規化した名前の16進文字列（同じ名前は1つだけ）
+    match /nicks/{id} {
+      allow read: if true;
+
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['name','by','at','votes'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 16
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.at == request.time
+        && request.resource.data.votes == 0;
+
+      // 票数は「投票ドキュメントの作成と同時に +1」「削除と同時に -1」のときだけ変えられる
+      allow update: if request.auth != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes'])
+        && request.resource.data.votes is int
+        && (
+          (request.resource.data.votes == resource.data.votes + 1
+            && !exists(/databases/$(database)/documents/votes/$(id + '_' + request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/votes/$(id + '_' + request.auth.uid)))
+          ||
+          (request.resource.data.votes == resource.data.votes - 1
+            && exists(/databases/$(database)/documents/votes/$(id + '_' + request.auth.uid))
+            && !existsAfter(/databases/$(database)/documents/votes/$(id + '_' + request.auth.uid)))
+        );
+
+      allow delete: if false;
+    }
+
+    // 投票: doc id = 候補ID_ユーザーID（1人1候補につき1票）
+    match /votes/{vid} {
+      allow read: if request.auth != null && resource.data.by == request.auth.uid;
+
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['nick','by','at'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.nick is string
+        && vid == request.resource.data.nick + '_' + request.auth.uid
+        && request.resource.data.at == request.time
+        && getAfter(/databases/$(database)/documents/nicks/$(request.resource.data.nick)).data.votes
+           == get(/databases/$(database)/documents/nicks/$(request.resource.data.nick)).data.votes + 1;
+
+      allow update: if false;
+
+      allow delete: if request.auth != null
+        && resource.data.by == request.auth.uid
+        && getAfter(/databases/$(database)/documents/nicks/$(resource.data.nick)).data.votes
+           == get(/databases/$(database)/documents/nicks/$(resource.data.nick)).data.votes - 1;
+    }
+  }
+}

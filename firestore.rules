@@ -1,0 +1,55 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 候補（ニックネーム）: doc id = 正規化した名前の16進文字列（同じ名前は1つだけ）
+    match /nicks/{id} {
+      allow read: if true;
+
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['name','by','at','votes'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 16
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.at == request.time
+        && request.resource.data.votes == 0;
+
+      // 票数は「投票ドキュメントの作成と同時に +1」「削除と同時に -1」のときだけ変えられる
+      allow update: if request.auth != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes'])
+        && request.resource.data.votes is int
+        && (
+          (request.resource.data.votes == resource.data.votes + 1
+            && !exists(/databases/$(database)/documents/votes/$(id + '_' + request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/votes/$(id + '_' + request.auth.uid)))
+          ||
+          (request.resource.data.votes == resource.data.votes - 1
+            && exists(/databases/$(database)/documents/votes/$(id + '_' + request.auth.uid))
+            && !existsAfter(/databases/$(database)/documents/votes/$(id + '_' + request.auth.uid)))
+        );
+
+      allow delete: if false;
+    }
+
+    // 投票: doc id = 候補ID_ユーザーID（1人1候補につき1票）
+    match /votes/{vid} {
+      allow read: if request.auth != null && resource.data.by == request.auth.uid;
+
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['nick','by','at'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.nick is string
+        && vid == request.resource.data.nick + '_' + request.auth.uid
+        && request.resource.data.at == request.time
+        && getAfter(/databases/$(database)/documents/nicks/$(request.resource.data.nick)).data.votes
+           == get(/databases/$(database)/documents/nicks/$(request.resource.data.nick)).data.votes + 1;
+
+      allow update: if false;
+
+      allow delete: if request.auth != null
+        && resource.data.by == request.auth.uid
+        && getAfter(/databases/$(database)/documents/nicks/$(resource.data.nick)).data.votes
+           == get(/databases/$(database)/documents/nicks/$(resource.data.nick)).data.votes - 1;
+    }
+  }
+}

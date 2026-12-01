@@ -1,0 +1,5 @@
+services:
+  - type: web
+    name: nickname-election
+    runtime: static
+    staticPublishPath: ./public
