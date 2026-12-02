@@ -17,11 +17,16 @@ h1{margin:6px 0 2px;font-size:26px;letter-spacing:.04em}
 .post input{flex:1;min-width:0;font:inherit;font-size:16px;padding:12px 14px;border-radius:12px;border:1px solid var(--bar);background:var(--card);color:var(--fg)}
 button{font:inherit;font-weight:700;cursor:pointer;border:0;border-radius:999px;background:var(--fg);color:var(--bg);padding:10px 20px;touch-action:manipulation}
 button:disabled{opacity:.5;cursor:default}
+#ext{display:none;margin:8px 0 0;padding:10px 12px;border-radius:12px;background:var(--card);border:1px solid var(--accent);font-size:13px}
+#ext p{margin:0 0 8px}
+#ext button{font-size:13px;padding:8px 16px;background:var(--accent);color:#fff}
 #msg{min-height:1.4em;margin:8px 2px 0;font-size:13px;color:var(--accent)}
 .bar{display:flex;align-items:center;justify-content:space-between;margin:14px 0 6px;gap:8px}
 #tabs{display:flex;gap:6px}
 #tabs button{padding:6px 14px;font-size:13px;background:var(--bar);color:var(--fg)}
 #tabs button.on{background:var(--fg);color:var(--bg)}
+.trend{font-size:12px;font-weight:700;color:#fff;background:var(--accent);border-radius:999px;padding:2px 8px;margin-right:2px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.trend.z{background:var(--bar);color:var(--sub)}
 #stat{font-size:12px;color:var(--sub)}
 .row{display:flex;align-items:center;gap:10px;padding:12px 12px;margin-bottom:8px;background:var(--card);border:1px solid var(--bar);border-radius:14px}
 .row.me{border-color:var(--accent)}
@@ -29,6 +34,9 @@ button:disabled{opacity:.5;cursor:default}
 .rk.top{font-size:22px}
 .nm{flex:1;min-width:0;font-size:18px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nm small{font-size:11px;font-weight:600;color:var(--accent);margin-left:6px}
+.shr{background:transparent;color:var(--sub);padding:6px 8px;font-size:16px;line-height:1;flex:none}
+#shareTop{font-size:13px;padding:6px 14px;background:var(--bar);color:var(--fg)}
+.bar .r{display:flex;align-items:center;gap:10px}
 .vote{display:flex;align-items:center;gap:6px;background:var(--bar);color:var(--fg);padding:8px 14px;font-variant-numeric:tabular-nums}
 .vote.on{background:var(--accent);color:#fff}
 .empty{color:var(--sub);padding:18px 4px;text-align:center}
@@ -41,7 +49,8 @@ button:disabled{opacity:.5;cursor:default}
   <p class="lead">ニックネームを投稿して、気に入ったものに投票しよう。人気順で順位が決まります。</p>
   <div class="post"><input id="nick" maxlength="16" placeholder="ニックネームを投稿（16文字まで）"><button id="post">投稿</button></div>
   <div id="msg"></div>
-  <div class="bar"><div id="tabs"></div><div id="stat"></div></div>
+  <div id="ext"><p id="extTxt"></p><button id="extBtn">標準のブラウザで開く</button></div>
+  <div class="bar"><div id="tabs"></div><div class="r"><div id="stat"></div><button id="shareTop">📤 共有</button></div></div>
   <div id="list"><div class="empty">読み込み中…</div></div>
 </main>
 <script>
@@ -49,8 +58,46 @@ button:disabled{opacity:.5;cursor:default}
   var $=function(i){return document.getElementById(i)};
   var listEl=$('list'),inEl=$('nick'),postBtn=$('post'),msgEl=$('msg'),statEl=$('stat'),tabsEl=$('tabs');
   var fb=null,F=null,uid=null,unsub=null,mine={},mode='votes',lim=30,cache=[],hasMore=false;
+  var DAY=24*3600*1000,recent=[],gain={},nickUnsubs=[],nickData={},idsKey='',recentUnsub=null;
 
   function say(t){msgEl.textContent=t||''}
+  /* ---- アプリ内ブラウザ対策：標準ブラウザで開く ---- */
+  var UA=navigator.userAgent,isAndroid=/Android/i.test(UA),isIOS=/iPhone|iPad|iPod/i.test(UA)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  var inApp=/Line\/|FBAN|FBAV|FB_IAB|Instagram|Twitter|TikTok|MicroMessenger|Snapchat|Pinterest|KAKAOTALK|; wv\)/i.test(UA);
+  var extEl=$('ext'),extTxt=$('extTxt'),extBtn=$('extBtn');
+  function showExt(){
+    extTxt.textContent=inApp?'このアプリ内ブラウザでは投票できないことがあります。標準のブラウザで開いてください。':'うまく動かない場合は、標準のブラウザで開き直してみてください。';
+    extEl.style.display='block';
+  }
+  function openExternal(){
+    var u=location.href.split('#')[0];
+    if(/Line\//i.test(UA)){location.href=u+(u.indexOf('?')<0?'?':'&')+'openExternalBrowser=1';return}
+    if(isAndroid){
+      location.href='intent://'+u.replace(/^https?:\/\//,'')+'#Intent;scheme='+(u.indexOf('http:')===0?'http':'https')+';action=android.intent.action.VIEW;end';
+      return;
+    }
+    var w=null;try{w=window.open(u,'_blank')}catch(e){}
+    if(isIOS&&inApp){
+      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(u).catch(function(){})}
+      extTxt.textContent='URLをコピーしました。画面のメニュー（…や共有ボタン）から「Safariで開く」を選ぶか、Safariに貼り付けてください。';
+    }else if(!w){location.href=u}
+  }
+  extBtn.onclick=openExternal;
+
+  /* ---- 共有 ---- */
+  function shareUrl(){return location.origin+location.pathname}
+  async function share(text){
+    var url=shareUrl();
+    try{
+      if(navigator.share){await navigator.share({title:'ニックネーム総選挙',text:text,url:url});return}
+    }catch(e){if(e&&e.name==='AbortError')return}
+    var full=text+'\n'+url;
+    try{
+      if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(full);say('共有用のテキストをコピーしました！貼り付けて送ってね');return}
+    }catch(e){}
+    window.prompt('コピーして共有してください',full);
+  }
+  $('shareTop').onclick=function(){share('🗳️ ニックネーム総選挙！好きなニックネームに投票しよう')};
   function errText(e){return (e&&e.code)||(e&&e.message)||'不明'}
   function nameKey(nm){
     var u=new TextEncoder().encode(String(nm).normalize('NFKC').toLowerCase().replace(/\s+/g,''));
@@ -74,22 +121,66 @@ button:disabled{opacity:.5;cursor:default}
       F.onSnapshot(F.query(F.collection(fb,'votes'),F.where('by','==',uid)),function(snap){
         mine={};snap.forEach(function(d){mine[d.data().nick]=1});render();
       },function(e){console.error(e)});
-      subscribe();countAll();
+      subscribe();countAll();subscribeRecent();
+      setInterval(function(){subscribeRecent();if(mode==='trend')recompute()},30*60*1000);
       return true;
     }catch(e){
       console.error(e);
       listEl.innerHTML='<div class="empty">接続できません：'+errText(e)+'</div>';
+      showExt();
       return false;
     }
   })();
 
   function subscribe(){
     if(unsub){try{unsub()}catch(e){}unsub=null}
+    nickUnsubs.forEach(function(u){try{u()}catch(e){}});nickUnsubs=[];idsKey='';
+    if(mode==='trend'){recompute();return}
     var q=F.query(F.collection(fb,'nicks'),F.orderBy(mode==='votes'?'votes':'at','desc'),F.limit(lim));
     unsub=F.onSnapshot(q,function(snap){
       cache=snap.docs.map(function(d){var o=d.data()||{};o.id=d.id;return o});
       hasMore=snap.docs.length>=lim;render();
     },function(e){console.error(e);listEl.innerHTML='<div class="empty">読み込めませんでした：'+errText(e)+'</div>'});
+  }
+  /* ---- トレンド（直近24時間の票の増え方） ---- */
+  function subscribeRecent(){
+    if(recentUnsub){try{recentUnsub()}catch(e){}recentUnsub=null}
+    var since=F.Timestamp.fromMillis(Date.now()-DAY);
+    var q=F.query(F.collection(fb,'votes'),F.where('at','>=',since),F.orderBy('at','desc'),F.limit(5000));
+    recentUnsub=F.onSnapshot(q,function(snap){
+      recent=snap.docs.map(function(d){var v=d.data()||{};var t=v.at&&v.at.toMillis?v.at.toMillis():Date.now();return {nick:v.nick,t:t}});
+      if(mode==='trend')recompute();
+    },function(e){
+      console.error(e);
+      if(mode==='trend')listEl.innerHTML='<div class="empty">トレンドを読み込めませんでした：'+errText(e)+'<br><small>（firestore.rules を更新しましたか？）</small></div>';
+    });
+  }
+  function recompute(){
+    if(!fb||mode!=='trend')return;
+    var cut=Date.now()-DAY;gain={};
+    recent.forEach(function(v){if(v.t>=cut&&v.nick)gain[v.nick]=(gain[v.nick]||0)+1});
+    var ids=Object.keys(gain).sort(function(a,b){return gain[b]-gain[a]});
+    hasMore=ids.length>lim;ids=ids.slice(0,lim);
+    var key=ids.join(',');
+    if(key!==idsKey){
+      idsKey=key;
+      nickUnsubs.forEach(function(u){try{u()}catch(e){}});nickUnsubs=[];
+      for(var i=0;i<ids.length;i+=30){
+        (function(chunk){
+          var q=F.query(F.collection(fb,'nicks'),F.where(F.documentId(),'in',chunk));
+          nickUnsubs.push(F.onSnapshot(q,function(snap){
+            snap.docs.forEach(function(d){var o=d.data()||{};o.id=d.id;nickData[d.id]=o});
+            buildTrend(ids);
+          },function(e){console.error(e)}));
+        })(ids.slice(i,i+30));
+      }
+    }
+    buildTrend(ids);
+  }
+  function buildTrend(ids){
+    cache=ids.filter(function(id){return nickData[id]}).map(function(id){return nickData[id]});
+    cache.sort(function(a,b){return (gain[b.id]-gain[a.id])||((Number(b.votes)||0)-(Number(a.votes)||0))});
+    render();
   }
   async function countAll(){
     try{var c=await F.getCountFromServer(F.collection(fb,'nicks'));statEl.textContent='候補 '+c.data().count+' 件'}catch(e){}
@@ -100,35 +191,39 @@ button:disabled{opacity:.5;cursor:default}
   function render(){
     if(!fb)return;
     listEl.textContent='';
-    if(!cache.length){var e=document.createElement('div');e.className='empty';e.textContent='まだ候補がありません。最初のニックネームを投稿しよう！';listEl.appendChild(e);return}
+    if(!cache.length){var e=document.createElement('div');e.className='empty';e.textContent=mode==='trend'?'24時間以内に増えた票はまだありません。':'まだ候補がありません。最初のニックネームを投稿しよう！';listEl.appendChild(e);return}
     var rank=0,prev=null;
     cache.forEach(function(d,i){
       var votes=Number(d.votes)||0;
-      if(prev===null||votes!==prev){rank=i+1;prev=votes}
+      var key=mode==='trend'?(gain[d.id]||0):votes;
+      if(prev===null||key!==prev){rank=i+1;prev=key}
       var r=document.createElement('div');r.className='row'+(d.by===uid?' me':'');
       var k=document.createElement('span');
-      if(mode==='votes'){k.className='rk'+(rank<=3?' top':'');k.textContent=rank<=3?MEDAL[rank-1]:rank}
+      if(mode!=='at'){k.className='rk'+(rank<=3?' top':'');k.textContent=rank<=3?MEDAL[rank-1]:rank}
       else{k.className='rk';k.textContent='・'}
       var n=document.createElement('span');n.className='nm';n.textContent=String(d.name||'');
       if(d.by===uid){var s=document.createElement('small');s.textContent='あなたの投稿';n.appendChild(s)}
+      if(mode==='trend'){var g=document.createElement('span');g.className='trend';g.textContent='+'+(gain[d.id]||0)+' /24h';r.appendChild(k);r.appendChild(n);r.appendChild(g);k=null;n=null}
       var b=document.createElement('button');var on=!!mine[d.id];
       b.className='vote'+(on?' on':'');b.textContent=(on?'❤️ ':'🤍 ')+votes;
       b.onclick=function(){toggle(d.id,on,b)};
-      r.appendChild(k);r.appendChild(n);r.appendChild(b);listEl.appendChild(r);
+      var sh=document.createElement('button');sh.className='shr';sh.textContent='📤';sh.setAttribute('aria-label','共有');
+      sh.onclick=function(){share('🗳️ ニックネーム総選挙「'+String(d.name||'')+'」に投票しよう！')};
+      if(k){r.appendChild(k);r.appendChild(n)}r.appendChild(sh);r.appendChild(b);listEl.appendChild(r);
     });
     if(hasMore){var m=document.createElement('button');m.id='more';m.textContent='もっと見る…';m.onclick=function(){lim+=30;m.disabled=true;subscribe()};listEl.appendChild(m)}
   }
 
   /* ---- 投票（投票ドキュメント + 票数を同時に更新） ---- */
   async function toggle(id,on,btn){
-    if(!(await ready))return;
+    if(!(await ready)){showExt();return}
     btn.disabled=true;say('');
     try{
       var batch=F.writeBatch(fb),vref=F.doc(fb,'votes',id+'_'+uid),nref=F.doc(fb,'nicks',id);
       if(on){batch.delete(vref);batch.update(nref,{votes:F.increment(-1)})}
       else{batch.set(vref,{nick:id,by:uid,at:F.serverTimestamp()});batch.update(nref,{votes:F.increment(1)})}
       await batch.commit();
-    }catch(e){console.error(e);say('投票できませんでした：'+errText(e));btn.disabled=false}
+    }catch(e){console.error(e);say('投票できませんでした：'+errText(e));showExt();btn.disabled=false}
   }
 
   /* ---- 投稿 ---- */
@@ -136,24 +231,25 @@ button:disabled{opacity:.5;cursor:default}
     var name=inEl.value.replace(/\s+/g,' ').trim();
     if(!name){say('ニックネームを入力してください');return}
     if(name.length>16){say('16文字までです');return}
-    if(!(await ready)){say('接続できないため投稿できません');return}
+    if(!(await ready)){say('接続できないため投稿できません');showExt();return}
     postBtn.disabled=true;say('');
     try{
       var ref=F.doc(fb,'nicks',nameKey(name)),s=await F.getDoc(ref);
       if(s.exists()){say('「'+name+'」はすでに投稿されています。投票してあげよう！');return}
       await F.setDoc(ref,{name:name,by:uid,at:F.serverTimestamp(),votes:0});
       inEl.value='';say('投稿しました！');countAll();
-    }catch(e){console.error(e);say('投稿できませんでした：'+errText(e))}
+    }catch(e){console.error(e);say('投稿できませんでした：'+errText(e));showExt()}
     finally{postBtn.disabled=false}
   }
   postBtn.onclick=post;
   inEl.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.isComposing)post()});
 
-  [['votes','🏆 人気順'],['at','🆕 新着順']].forEach(function(t){
+  var TABS=[['votes','🏆 人気順'],['trend','🔥 急上昇'],['at','🆕 新着順']];
+  TABS.forEach(function(t){
     var b=document.createElement('button');b.textContent=t[1];if(t[0]===mode)b.className='on';
     b.onclick=function(){
       mode=t[0];lim=30;
-      [].forEach.call(tabsEl.children,function(x,i){x.className=(i===(t[0]==='votes'?0:1))?'on':''});
+      [].forEach.call(tabsEl.children,function(x,i){x.className=(TABS[i][0]===t[0])?'on':''});
       if(fb){listEl.innerHTML='<div class="empty">読み込み中…</div>';subscribe()}
     };
     tabsEl.appendChild(b);
