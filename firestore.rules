@@ -33,7 +33,10 @@ service cloud.firestore {
 
     // 投票: doc id = 候補ID_ユーザーID（1人1候補につき1票）
     match /votes/{vid} {
-      allow read: if request.auth != null && resource.data.by == request.auth.uid;
+      // 自分の票 もしくは「直近25時間の票」だけ読める（トレンド順の集計用。クエリ側で at >= 24時間前 を指定すること）
+      allow read: if request.auth != null
+        && (resource.data.by == request.auth.uid
+            || resource.data.at > request.time - duration.value(25, 'h'));
 
       allow create: if request.auth != null
         && request.resource.data.keys().hasOnly(['nick','by','at'])
